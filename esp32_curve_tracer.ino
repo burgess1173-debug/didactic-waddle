@@ -3,6 +3,11 @@
 
   Target: classic ESP32 DevKit with DAC support (GPIO25 and GPIO26).
 
+  Display: 128x64 SSD1306 I2C OLED, address 0x3C. Connect SDA to GPIO21,
+  SCL to GPIO22, VCC to a 3.3 V-compatible supply, and GND to common ground.
+  Install "Adafruit SSD1306" and "Adafruit GFX Library" from Arduino Library
+  Manager.
+
   Wiring assumptions:
     GPIO25 -> OPA197 non-inverting input. Configure the op amp for gain 3
              (10 kOhm from inverting input to ground, 20 kOhm feedback).
@@ -28,8 +33,17 @@
 */
 
 #include <Arduino.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Wire.h>
 
 namespace {
+
+constexpr uint8_t OLED_SDA_PIN = 21;
+constexpr uint8_t OLED_SCL_PIN = 22;
+constexpr uint8_t OLED_I2C_ADDRESS = 0x3C;
+constexpr int SCREEN_WIDTH = 128;
+constexpr int SCREEN_HEIGHT = 64;
 
 constexpr uint8_t COLLECTOR_DAC_PIN = 25;
 constexpr uint8_t BASE_DAC_PIN = 26;
@@ -55,6 +69,9 @@ constexpr float COLLECTOR_DIVIDER_RATIO =
     (COLLECTOR_DIVIDER_TOP_OHMS + COLLECTOR_DIVIDER_BOTTOM_OHMS) /
     COLLECTOR_DIVIDER_BOTTOM_OHMS;
 
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+bool displayReady = false;
+
 uint16_t readAverageAdc(uint8_t pin) {
   uint32_t total = 0;
   for (uint8_t sample = 0; sample < ADC_SAMPLES; ++sample) {
@@ -74,6 +91,37 @@ float dacCountsToVolts(uint16_t counts) {
          static_cast<float>(DAC_FULL_SCALE_COUNTS);
 }
 
+void showSample(uint8_t baseDac, uint8_t collectorDac, float collectorCommandVolts,
+                float vceVolts, float collectorCurrentMilliAmps) {
+  if (!displayReady) {
+    return;
+  }
+
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextWrap(false);
+  display.setCursor(0, 0);
+  display.println(F("ESP32 Curve Tracer"));
+  display.print(F("Base DAC: "));
+  display.print(baseDac);
+  display.print(F(" "));
+  display.print(dacCountsToVolts(baseDac), 2);
+  display.println(F(" V"));
+  display.print(F("Coll DAC: "));
+  display.print(collectorDac);
+  display.print(F(" "));
+  display.print(collectorCommandVolts, 2);
+  display.println(F(" V"));
+  display.print(F("VCE: "));
+  display.print(vceVolts, 2);
+  display.println(F(" V"));
+  display.print(F("IC: "));
+  display.print(collectorCurrentMilliAmps, 2);
+  display.println(F(" mA"));
+  display.display();
+}
+
 void printSample(uint8_t baseDac, uint8_t collectorDac) {
   dacWrite(COLLECTOR_DAC_PIN, collectorDac);
   delay(SETTLE_TIME_MS);
@@ -86,6 +134,11 @@ void printSample(uint8_t baseDac, uint8_t collectorDac) {
   const float vceVolts = collectorVolts - emitterVolts;
   const float collectorCurrentMilliAmps =
       (emitterVolts / EMITTER_SENSE_RESISTOR_OHMS) * 1000.0f;
+  const float collectorCommandVolts =
+      dacCountsToVolts(collectorDac) * COLLECTOR_AMPLIFIER_GAIN;
+
+  showSample(baseDac, collectorDac, collectorCommandVolts, vceVolts,
+             collectorCurrentMilliAmps);
 
   Serial.print(baseDac);
   Serial.print(',');
@@ -93,7 +146,7 @@ void printSample(uint8_t baseDac, uint8_t collectorDac) {
   Serial.print(',');
   Serial.print(collectorDac);
   Serial.print(',');
-  Serial.print(dacCountsToVolts(collectorDac) * COLLECTOR_AMPLIFIER_GAIN, 3);
+  Serial.print(collectorCommandVolts, 3);
   Serial.print(',');
   Serial.print(vceVolts, 3);
   Serial.print(',');
@@ -136,6 +189,11 @@ void setup() {
 
   Serial.begin(115200);
   delay(250);
+  Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
+  displayReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDRESS);
+  if (!displayReady) {
+    Serial.println("# ERROR: SSD1306 OLED initialization failed.");
+  }
   Serial.println("# ESP32 curve tracer; ADC/DAC scaling is approximate.");
   Serial.println(
       "base_dac,base_cmd_V,collector_dac,collector_cmd_V,vce_V,ic_mA");
